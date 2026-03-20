@@ -19,8 +19,8 @@ def on_startup() -> None:
 
 
 app.include_router(auth_router)
-app.include_router(places_router)
 app.include_router(projects_router)
+app.include_router(places_router)
 
 
 @app.get("/", dependencies=[Depends(verify_token)])

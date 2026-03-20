@@ -178,3 +178,188 @@ def _ensure_not_duplicate_external_id(
             status_code=status.HTTP_409_CONFLICT,
             detail="This external place already exists in the project",
         )
+
+
+@router.post(
+    "/with-places",
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_project_with_places(
+    data: ProjectCreateWithPlacesRequest,
+    db: Session = Depends(get_db),
+):
+    if len(data.places) > 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Maximum 10 places per project",
+        )
+
+    # Prevent duplicates in the request.
+    ext_ids = [p.external_id for p in data.places]
+    if len(ext_ids) != len(set(ext_ids)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Duplicate external places in request",
+        )
+
+    user = _require_any_user(db)
+
+    project = TravelProject(
+        user_id=user.id,
+        name=data.name,
+        description=data.description,
+        start_date=data.start_date,
+    )
+    db.add(project)
+
+    try:
+        db.flush()  # get project.id without committing
+
+        created_places: list[ProjectPlace] = []
+        for p in data.places:
+            title, address = _fetch_place_from_artic(p.external_id)
+            place = ProjectPlace(
+                project_id=project.id,
+                external_id=p.external_id,
+                name=title,
+                address=address,
+                notes=p.notes,
+                visited=False,
+                visited_at=None,
+            )
+            db.add(place)
+            created_places.append(place)
+
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This external place already exists in the project",
+        ) from None
+
+    for place in created_places:
+        db.refresh(place)
+    db.refresh(project)
+
+    return {
+        "project": _serialize_project(project),
+        "places": [_serialize_place(pl) for pl in created_places],
+    }
+
+
+@router.post(
+    "/{project_id}/places",
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_place_to_project(
+    project_id: int,
+    data: PlaceAddRequest,
+    db: Session = Depends(get_db),
+):
+    project = db.query(TravelProject).filter(TravelProject.id == project_id).first()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    _ensure_capacity(db, project_id)
+    _ensure_not_duplicate_external_id(db, project_id, data.external_id)
+
+    title, address = _fetch_place_from_artic(data.external_id)
+
+    place = ProjectPlace(
+        project_id=project_id,
+        external_id=data.external_id,
+        name=title,
+        address=address,
+        notes=data.notes,
+        visited=False,
+        visited_at=None,
+    )
+    db.add(place)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This external place already exists in the project",
+        ) from None
+
+    db.refresh(place)
+    return _serialize_place(place)
+
+
+@router.get("/{project_id}/places", response_model=list[dict[str, Any]])
+async def list_places_for_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+):
+    project = db.query(TravelProject).filter(TravelProject.id == project_id).first()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    places = (
+        db.query(ProjectPlace)
+        .filter(ProjectPlace.project_id == project_id)
+        .order_by(ProjectPlace.created_at.asc())
+        .all()
+    )
+    return [_serialize_place(p) for p in places]
+
+
+@router.get(
+    "/{project_id}/places/{place_id}",
+)
+async def get_place_in_project(
+    project_id: int,
+    place_id: int,
+    db: Session = Depends(get_db),
+):
+    place = (
+        db.query(ProjectPlace)
+        .filter(
+            ProjectPlace.project_id == project_id,
+            ProjectPlace.id == place_id,
+        )
+        .first()
+    )
+    if place is None:
+        raise HTTPException(status_code=404, detail="Place not found")
+    return _serialize_place(place)
+
+
+@router.patch(
+    "/{project_id}/places/{place_id}",
+)
+async def update_place_in_project(
+    project_id: int,
+    place_id: int,
+    data: PlaceUpdateRequest,
+    db: Session = Depends(get_db),
+):
+    place = (
+        db.query(ProjectPlace)
+        .filter(
+            ProjectPlace.project_id == project_id,
+            ProjectPlace.id == place_id,
+        )
+        .first()
+    )
+    if place is None:
+        raise HTTPException(status_code=404, detail="Place not found")
+
+    # model_fields_set lets us distinguish "field omitted" vs "field set to null".
+    fields_set = data.model_fields_set
+    if "notes" in fields_set:
+        place.notes = data.notes
+
+    if "visited" in fields_set:
+        place.visited = data.visited if data.visited is not None else False
+        if place.visited:
+            place.visited_at = datetime.now(timezone.utc)
+        else:
+            place.visited_at = None
+
+    db.commit()
+    db.refresh(place)
+    return _serialize_place(place)
