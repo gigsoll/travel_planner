@@ -16,17 +16,41 @@ class Base(DeclarativeBase):
     pass
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    nickname: Mapped[str] = mapped_column(
+        String(100), unique=True, nullable=False, index=True
+    )
+
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    # relationships
+    projects: Mapped[list["TravelProject"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+    def __repr__(self):
+        return f"<User(id={self.id}, nickname={self.nickname})>"
+
+
 class TravelProject(Base):
     __tablename__ = "travel_projects"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, nullable=False
+        DateTime, default=datetime.now(timezone.utc), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -36,12 +60,11 @@ class TravelProject(Base):
     )
 
     # relationships
+    user: Mapped["User"] = relationship(back_populates="projects")
+
     places: Mapped[list["ProjectPlace"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
-
-    def __repr__(self):
-        return f"<TravelProject(id={self.id}, name={self.name})>"
 
 
 class ProjectPlace(Base):
