@@ -70,3 +70,80 @@ def _serialize_place(place: ProjectPlace) -> dict[str, Any]:
         "created_at": place.created_at,
         "updated_at": place.updated_at,
     }
+
+
+def _require_any_user(db: Session) -> User:
+    user = db.query(User).order_by(User.id.asc()).first()
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No users in database. Create one via POST /auth/register.",
+        )
+    return user
+
+
+def _fetch_place_from_artic(external_id: str) -> tuple[str | None, str | None]:
+    """
+    Validate that an artwork exists in Art Institute API and extract cached
+    metadata.
+    """
+    safe_id = urllib.parse.quote(external_id, safe="")
+    url = f"{ARTIC_API_BASE_URL}/artworks/{safe_id}"
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            # Server headers for external API to use
+            "User-Agent": "travel-planner/1.0",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Place not found in Art Institute API",
+            ) from None
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Art Institute API request failed",
+        ) from None
+    except urllib.error.URLError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Art Institute API request failed",
+        ) from None
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Place not found in Art Institute API",
+        )
+
+    title = data.get("title")
+    location = data.get("location") or {}
+    if not isinstance(location, dict):
+        location = {}
+
+    # The API might not contain an "address" field for artworks. We store
+    # best-effort metadata.
+    place_of_origin = data.get("place_of_origin")
+    address = (
+        place_of_origin
+        or location.get("name")
+        or location.get("label")
+        or location.get("country")
+    )
+    if address is not None and not isinstance(address, str):
+        address = str(address)
+
+    if title is not None and not isinstance(title, str):
+        title = str(title)
+
+    return title, address
