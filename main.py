@@ -1,38 +1,13 @@
-import os
-
-from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends, FastAPI
+from dotenv import load_dotenv
 
 from db import init_db
 from routes.auth import router as auth_router
-from dotenv import load_dotenv
-
-security = HTTPBearer(auto_error=False)
+from auth_deps import verify_token
+from routes.places import router as places_router
+from routes.projects import router as projects_router
 
 load_dotenv()
-
-
-def verify_token(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
-) -> None:
-    token = os.getenv("API_TOKEN", "")
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Server misconfiguration: API_TOKEN env var is not set",
-        )
-
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing token",
-        )
-
-    if credentials.credentials != token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing token",
-        )
 
 
 app = FastAPI()
@@ -44,6 +19,8 @@ def on_startup() -> None:
 
 
 app.include_router(auth_router)
+app.include_router(places_router)
+app.include_router(projects_router)
 
 
 @app.get("/", dependencies=[Depends(verify_token)])
