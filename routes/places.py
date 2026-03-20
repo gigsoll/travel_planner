@@ -147,3 +147,34 @@ def _fetch_place_from_artic(external_id: str) -> tuple[str | None, str | None]:
         title = str(title)
 
     return title, address
+
+
+def _ensure_capacity(db: Session, project_id: int) -> None:
+    place_count = (
+        db.query(ProjectPlace).filter(ProjectPlace.project_id == project_id).count()
+    )
+    if place_count >= 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Maximum 10 places per project",
+        )
+
+
+def _ensure_not_duplicate_external_id(
+    db: Session,
+    project_id: int,
+    external_id: str,
+) -> None:
+    existing = (
+        db.query(ProjectPlace)
+        .filter(
+            ProjectPlace.project_id == project_id,
+            ProjectPlace.external_id == external_id,
+        )
+        .first()
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This external place already exists in the project",
+        )
